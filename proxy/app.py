@@ -26,6 +26,12 @@ from fastapi.responses import JSONResponse, StreamingResponse
 OPENROUTER_KEY = os.environ["OPENROUTER_API_KEY"]
 CLASS_TOKENS = {t.strip() for t in os.environ.get("AI9_CLASS_TOKENS", "").split(",") if t.strip()}
 UPSTREAM = os.environ.get("AI9_UPSTREAM", "https://openrouter.ai/api/v1")
+# OpenRouter иногда блокирует прямые запросы с домашнего IP (Cloudflare, "Access
+# denied by security policy") — не всегда и не для всех моделей сразу, но при
+# отказе резервных моделей это бьёт по всем сразу. Обход — через SOCKS5 на
+# LXC 106 "derper" (microsocks + tailscaled, exit-node "kl-pc", без DPI/IP-блоков).
+# Пусто в переменной — прямое подключение без обхода.
+UPSTREAM_PROXY = os.environ.get("AI9_UPSTREAM_PROXY", "socks5h://192.168.0.106:1080") or None
 LOG_PATH = Path(os.environ.get("AI9_LOG", "/var/log/ai9-proxy/usage.jsonl"))
 
 # Разрешённые модели.
@@ -301,7 +307,7 @@ async def catalog():
         stale = False
         if _catalog["data"] is None or time.time() - _catalog["fetched_at"] > CATALOG_TTL:
             try:
-                async with httpx.AsyncClient(timeout=30) as client:
+                async with httpx.AsyncClient(timeout=30, proxy=UPSTREAM_PROXY) as client:
                     r = await client.get(f"{UPSTREAM}/models")
                     r.raise_for_status()
                     _catalog["data"] = [_catalog_row(m) for m in r.json()["data"]]
@@ -355,7 +361,7 @@ async def _chat_stream(payload, token, model, s_kartinkami=False):
     """
     payload["stream_options"] = {"include_usage": True}
     poryadok = _poryadok_modeley(model, s_kartinkami)
-    client = httpx.AsyncClient(timeout=120)
+    client = httpx.AsyncClient(timeout=120, proxy=UPSTREAM_PROXY)
     started = time.time()
     for kandidat in poryadok:
         payload["model"] = kandidat
@@ -450,7 +456,7 @@ async def chat(request: Request, authorization: str = Header(None), x_class_toke
 
     started = time.time()
     response = None
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient(timeout=120, proxy=UPSTREAM_PROXY) as client:
         for popytka, kandidat in enumerate(poryadok):
             payload["model"] = kandidat
             try:
